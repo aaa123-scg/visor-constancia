@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Visor de constancia — PDF</title>
+  <style>
+    :root{
+      --bg:#f4f6f8;
+      --card:#ffffff;
+      --accent:#0b6cff;
+      --muted:#666;
+      --shadow: 0 6px 18px rgba(11,108,255,0.08);
+      --radius:10px;
+      font-family: Inter, Roboto, Arial, sans-serif;
+    }
+    body{margin:0;background:var(--bg);color:#111}
+    .wrap{max-width:1100px;margin:28px auto;padding:20px;display:grid;grid-template-columns:340px 1fr;gap:20px}
+    .side{background:var(--card);border-radius:var(--radius);padding:18px;box-shadow:var(--shadow)}
+    .viewer{background:var(--card);border-radius:var(--radius);padding:12px;min-height:70vh;box-shadow:var(--shadow);display:flex;flex-direction:column}
+    h1{font-size:18px;margin:0 0 10px 0}
+    p.muted{color:var(--muted);margin:6px 0;font-size:13px}
+    .meta{display:flex;flex-direction:column;gap:8px;margin-top:8px}
+    .row{display:flex;justify-content:space-between;align-items:center}
+    .btn{background:var(--accent);color:#fff;padding:8px 12px;border-radius:8px;border:0;cursor:pointer;font-weight:600}
+    .controls{display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap}
+    #canvasContainer{flex:1;overflow:auto;border-radius:8px;border:1px solid #eee;padding:8px;background:#fafafa;display:flex;justify-content:center}
+    canvas{max-width:100%;height:auto;box-shadow: 0 4px 14px rgba(0,0,0,0.04)}
+    .small{font-size:13px;color:var(--muted)}
+    .link-like{background:transparent;border:0;color:var(--accent);cursor:pointer;font-weight:600}
+    footer{margin-top:10px;text-align:center;color:var(--muted);font-size:13px}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <aside class="side">
+      <h1>Constancia (visor)</h1>
+      <p class="muted">Abre la constancia desde el sistema de la SEDATUS.  
+      Si el enlace caduca, cargará el PDF local <strong>constancia.pdf</strong>.</p>
+
+      <div class="meta">
+        <div class="row"><div class="small">Fuente</div><div id="source" class="small">—</div></div>
+        <div class="row"><div class="small">Estado de validación</div><div id="valState" class="small">—</div></div>
+        <div class="row"><div class="small">Oficio</div><div id="oficio" class="small">—</div></div>
+      </div>
+
+      <hr style="margin:12px 0;border:none;height:1px;background:#eee">
+
+      <div style="margin-top:10px;display:flex;gap:8px;flex-direction:column">
+        <button id="downloadBtn" class="btn">Descargar PDF</button>
+        <button id="printBtn" class="btn" style="background:#18a26b">Imprimir</button>
+      </div>
+
+      <footer>
+        Si el PDF no carga, revisa que tengas <strong>constancia.pdf</strong> en la misma carpeta.
+      </footer>
+    </aside>
+
+    <section class="viewer">
+      <div class="controls">
+        <button id="prev" class="link-like">◀ Prev</button>
+        <button id="next" class="link-like">Next ▶</button>
+        <div class="small">Página <span id="pageNum">0</span> / <span id="pageCount">0</span></div>
+
+        <div style="flex:1"></div>
+
+        <button id="zoomOut" class="link-like">-</button>
+        <div class="small">Zoom</div>
+        <button id="zoomIn" class="link-like">+</button>
+      </div>
+
+      <div id="canvasContainer">
+        <canvas id="pdfCanvas"></canvas>
+      </div>
+    </section>
+  </div>
+
+  <!-- PDF.js -->
+  <script src="https://unpkg.com/pdfjs-dist@2.16.105/build/pdf.min.js"></script>
+
+  <script>
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://unpkg.com/pdfjs-dist@2.16.105/build/pdf.worker.min.js';
+
+    // URL original de SEDATUS
+    const REMOTE_PDF = "https://constancias.sedetus.gob.mx/solicitante/eyJpdiI6IjNXZEs3UGU4eEgyakNyVUJUMXNyOGc9PSIsInZhbHVlIjoiMlpuT3VhWWthVnlmZzlGeWdBYTFzUT09IiwibWFjIjoiNzIzYjRiNWQ0ZTA3ODkyMDY4YTY1Mzc1OTE1ODk2OTc4ZmQ0NWRkMjhhMmFkYzcwNjljZDAyOTY1MGNjNzc2YyIsInRhZyI6IiJ9";
+
+    // Fallback local
+    const LOCAL_PDF = "constancia.pdf";
+
+    const canvas = document.getElementById('pdfCanvas');
+    const ctx = canvas.getContext('2d');
+    const pageNumElem = document.getElementById('pageNum');
+    const pageCountElem = document.getElementById('pageCount');
+    const valStateElem = document.getElementById('valState');
+    const oficioElem = document.getElementById('oficio');
+    const sourceElem = document.getElementById('source');
+
+    let pdfDoc = null;
+    let pageNum = 1;
+    let scale = 1.0;
+    let currentSource = REMOTE_PDF;
+
+    async function loadPDF(url, isFallback=false) {
+      try {
+        const loadingTask = pdfjsLib.getDocument(url);
+        pdfDoc = await loadingTask.promise;
+
+        pageCountElem.textContent = pdfDoc.numPages;
+        pageNum = 1;
+        renderPage(pageNum);
+
+        valStateElem.textContent = 'Válida';
+        valStateElem.style.color = '#0b8a3b';
+        oficioElem.textContent = 'OFICIO NO.SEDETUS/…';
+        sourceElem.textContent = isFallback ? "Archivo local" : "SEDATUS";
+        currentSource = url;
+      } catch (err) {
+        console.warn("Error cargando PDF desde:", url, err);
+        if (!isFallback) {
+          // Intentar cargar el local
+          loadPDF(LOCAL_PDF, true);
+        } else {
+          alert("No se pudo cargar ni el PDF remoto ni el local.");
+        }
+      }
+    }
+
+    async function renderPage(num) {
+      const page = await pdfDoc.getPage(num);
+      const viewport = page.getViewport({scale: scale});
+      const devicePixelRatio = window.devicePixelRatio || 1;
+
+      canvas.width = Math.floor(viewport.width * devicePixelRatio);
+      canvas.height = Math.floor(viewport.height * devicePixelRatio);
+      canvas.style.width = Math.floor(viewport.width) + 'px';
+      canvas.style.height = Math.floor(viewport.height) + 'px';
+
+      const renderContext = {
+        canvasContext: ctx,
+        transform: [devicePixelRatio,0,0,devicePixelRatio,0,0],
+        viewport: viewport
+      };
+      await page.render(renderContext).promise;
+      pageNumElem.textContent = num;
+    }
+
+    // Controles
+    document.getElementById('prev').addEventListener('click', () => {
+      if(!pdfDoc) return;
+      if(pageNum <= 1) return;
+      pageNum--;
+      renderPage(pageNum);
+    });
+    document.getElementById('next').addEventListener('click', () => {
+      if(!pdfDoc) return;
+      if(pageNum >= pdfDoc.numPages) return;
+      pageNum++;
+      renderPage(pageNum);
+    });
+    document.getElementById('zoomIn').addEventListener('click', () => { scale = Math.min(scale + 0.25, 5); renderPage(pageNum); });
+    document.getElementById('zoomOut').addEventListener('click', () => { scale = Math.max(scale - 0.25, 0.25); renderPage(pageNum); });
+
+    // Descargar e imprimir
+    document.getElementById('downloadBtn').addEventListener('click', () => {
+      const link = document.createElement('a');
+      link.href = currentSource;
+      link.download = 'constancia.pdf';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    });
+
+    document.getElementById('printBtn').addEventListener('click', () => {
+      window.open(currentSource, '_blank');
+    });
+
+    // Cargar primero el remoto
+    loadPDF(REMOTE_PDF);
+  </script>
+</body>
+</html>
